@@ -44,8 +44,8 @@ Bullet Physics 3.25 is pinned and fetched automatically during configuration.
 
 ```bash
 git lfs install
-git clone <repository-url>
-cd collision-detection-linux
+git clone https://github.com/SyntaxGameCode/aion-obj-bullet-collision-detection.git
+cd aion-obj-bullet-collision-detection
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
@@ -84,6 +84,122 @@ lf1.obj
 
 The OBJ object declaration (`o name`) becomes the hit name returned by the
 server. Release archives include `lf1.obj` as the product test fixture.
+
+## Using the server from Python
+
+Start the server from the unpacked release directory. Keep `data.ini` and the
+`data` directory next to `bin`:
+
+```bash
+# Linux
+./bin/collision-detection-server --bind 127.0.0.1 --port 27015
+
+# Windows (PowerShell)
+.\bin\collision-detection-server.exe --bind 127.0.0.1 --port 27015
+```
+
+The client sends a line segment from `start` to `end`. The `scene` value must
+exactly match a filename listed in `data.ini`; the bundled scene is `lf1.obj`.
+This example uses only the Python standard library:
+
+```python
+import socket
+import struct
+
+
+ERRORS = {
+    0xFC: "start and end points are identical",
+    0xFD: "scene was not found",
+    0xFE: "request is malformed",
+}
+
+
+def receive_exact(connection: socket.socket, size: int) -> bytes:
+    data = b""
+    while len(data) < size:
+        chunk = connection.recv(size - len(data))
+        if not chunk:
+            raise ConnectionError("server closed the connection")
+        data += chunk
+    return data
+
+
+def receive_frame(connection: socket.socket) -> bytes:
+    header = receive_exact(connection, 3)
+    marker, size = struct.unpack("!BH", header)
+    if marker != 0xF0 or size < 5:
+        raise ValueError("invalid response header")
+    return header + receive_exact(connection, size - 3)
+
+
+def raycast(
+    scene: str,
+    start: tuple[float, float, float],
+    end: tuple[float, float, float],
+    host: str = "127.0.0.1",
+    port: int = 27015,
+) -> list[tuple[str, tuple[float, float, float]]]:
+    scene_bytes = scene.encode("utf-8")
+    message_size = 54 + len(scene_bytes)
+    request = (
+        struct.pack("!BHH", 0xF0, message_size, len(scene_bytes))
+        + scene_bytes
+        + struct.pack("!6d", *start, *end)
+        + b"\xFF"
+    )
+
+    with socket.create_connection((host, port), timeout=5) as connection:
+        connection.sendall(request)
+        response = receive_frame(connection)
+
+    if response[-1] != 0xFF:
+        raise ValueError("invalid response end marker")
+
+    # Error frames are: F0 00 05 <error code> FF.
+    if len(response) == 5:
+        code = response[3]
+        raise RuntimeError(ERRORS.get(code, f"unknown server error 0x{code:02X}"))
+
+    _, total_size, hit_count = struct.unpack("!BHH", response[:5])
+    if total_size != len(response):
+        raise ValueError("invalid response size")
+
+    offset = 5
+    names = []
+    for _ in range(hit_count):
+        name_size = struct.unpack_from("!H", response, offset)[0]
+        offset += 2
+        names.append(response[offset : offset + name_size].decode("utf-8"))
+        offset += name_size
+
+    points = []
+    for _ in range(hit_count):
+        points.append(struct.unpack_from("!3d", response, offset))
+        offset += 24
+
+    if offset != len(response) - 1:
+        raise ValueError("unexpected data in response")
+
+    return list(zip(names, points))
+
+
+hits = raycast(
+    scene="lf1.obj",
+    start=(100.0, 100.0, 100.0),
+    end=(100.0, 100.0, -100.0),
+)
+
+if not hits:
+    print("No collisions")
+else:
+    for object_name, point in hits:
+        print(f"Hit {object_name!r} at x={point[0]:.3f}, y={point[1]:.3f}, z={point[2]:.3f}")
+```
+
+The result is a list of `(object_name, (x, y, z))` tuples. An empty list means
+that the segment did not intersect any object. The example coordinates are
+only illustrative; use coordinates from the same coordinate system as the
+exported OBJ scene.
 
 ## Configuration
 
