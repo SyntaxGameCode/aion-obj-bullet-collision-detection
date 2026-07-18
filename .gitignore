@@ -1,0 +1,7 @@
+/build/
+/.codex-build*/
+/.idea/
+/.vs/
+/cmake-build-*/
+*.user
+*.suo
